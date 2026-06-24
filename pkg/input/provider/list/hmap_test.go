@@ -153,6 +153,56 @@ func Test_scanallips_normalizeStoreInputValue(t *testing.T) {
 	}
 }
 
+func TestVHostInputMode(t *testing.T) {
+	targetsFile, err := os.CreateTemp(t.TempDir(), "vhost-targets-*.txt")
+	require.NoError(t, err)
+	_, err = targetsFile.WriteString(`
+# comments and empty lines are ignored
+https://scanme.sh:443 128.199.158.128
+http://example.com:80 10.10.10.10
+`)
+	require.NoError(t, err)
+	require.NoError(t, targetsFile.Close())
+
+	options := types.DefaultOptions()
+	options.InputFileMode = "vhost"
+	options.TargetsFilePath = targetsFile.Name()
+
+	input, err := New(&Options{Options: options})
+	require.NoError(t, err)
+	defer input.Close()
+
+	got := map[string]string{}
+	input.Iterate(func(value *contextargs.MetaInput) bool {
+		got[value.Input] = value.CustomIP
+		return true
+	})
+
+	require.Equal(t, map[string]string{
+		"https://scanme.sh:443": "128.199.158.128",
+		"http://example.com:80": "10.10.10.10",
+	}, got)
+}
+
+func TestVHostInputModeRejectsInvalidLines(t *testing.T) {
+	tests := []string{
+		"https://scanme.sh:443",
+		"https://scanme.sh:443 not-an-ip",
+		"https://127.0.0.1:443 10.10.10.10",
+	}
+
+	for _, tt := range tests {
+		t.Run(tt, func(t *testing.T) {
+			hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+			require.NoError(t, err)
+			input := &ListInputProvider{hostMap: hm, vhostInputMode: true}
+			defer input.Close()
+
+			require.Error(t, input.SetVHost(tt))
+		})
+	}
+}
+
 func Test_expandASNInputValue(t *testing.T) {
 	// skip this test if pdcp keys are not present
 	h := pdcp.PDCPCredHandler{}

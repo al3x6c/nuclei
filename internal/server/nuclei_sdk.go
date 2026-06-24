@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	_ "net/http/pprof"
-	"strings"
 
 	"github.com/logrusorgru/aurora/v4"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/frequency"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/stats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats"
+	inputProvider "github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/projectfile"
 	"gopkg.in/yaml.v3"
@@ -117,7 +117,7 @@ func newNucleiExecutor(opts *NucleiExecutorOptions) (*nucleiExecutor, error) {
 
 	// If using input-file flags, only load http fuzzing based templates.
 	loaderConfig := loader.NewConfig(opts.Options, opts.Catalog, executorOpts)
-	if !strings.EqualFold(opts.Options.InputFileMode, "list") || opts.Options.DAST || opts.Options.DASTServer {
+	if !inputProvider.IsListInputMode(opts.Options.InputFileMode) || opts.Options.DAST || opts.Options.DASTServer {
 		// if input type is not list (implicitly enable fuzzing)
 		opts.Options.DAST = true
 	}

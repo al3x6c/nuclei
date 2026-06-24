@@ -107,7 +107,7 @@ func NewInputProvider(opts InputOptions) (InputProvider, error) {
 	}
 
 	// check if input provider is supported
-	if strings.EqualFold(opts.Options.InputFileMode, "list") {
+	if IsListInputMode(opts.Options.InputFileMode) {
 		// create a new list input provider
 		return list.New(&list.Options{
 			Options:          opts.Options,
@@ -169,5 +169,10 @@ func NewInputProvider(opts InputOptions) (InputProvider, error) {
 
 // SupportedInputFormats returns all supported input formats of nuclei
 func SupportedInputFormats() string {
-	return "list, " + http.SupportedFormats()
+	return "list, vhost, " + http.SupportedFormats()
+}
+
+// IsListInputMode returns true for input modes backed by the list provider.
+func IsListInputMode(inputMode string) bool {
+	return strings.EqualFold(inputMode, "list") || strings.EqualFold(inputMode, "vhost")
 }

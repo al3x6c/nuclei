@@ -40,6 +40,7 @@ const DefaultMaxDedupeItemsCount = 10000
 // it supports list type of input ex: urls,file,stdin,uncover,etc. (i.e just url not complete request/response)
 type ListInputProvider struct {
 	ipOptions         *ipOptions
+	vhostInputMode    bool
 	inputCount        int64
 	excludedCount     int64
 	dupeCount         int64
@@ -71,7 +72,8 @@ func New(opts *Options) (*ListInputProvider, error) {
 	}
 
 	input := &ListInputProvider{
-		hostMap: hm,
+		hostMap:        hm,
+		vhostInputMode: strings.EqualFold(options.InputFileMode, "vhost"),
 		ipOptions: &ipOptions{
 			ScanAllIPs: options.ScanAllIPs,
 			IPV4:       sliceutil.Contains(options.IPVersion, "4"),
@@ -281,6 +283,12 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 
 	// Handle targets flags
 	for _, target := range options.Targets {
+		if i.vhostInputMode {
+			if err := i.SetVHost(target); err != nil {
+				return err
+			}
+			continue
+		}
 		switch {
 		case iputil.IsCIDR(target):
 			ips := expand.CIDR(target)
@@ -295,9 +303,11 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 
 	// Handle stdin
 	if options.Stdin {
-		i.scanInputFromReader(
+		if err := i.scanInputFromReader(
 			options.ExecutionId,
-			readerutil.TimeoutReader{Reader: os.Stdin, Timeout: time.Duration(options.InputReadTimeout)})
+			readerutil.TimeoutReader{Reader: os.Stdin, Timeout: time.Duration(options.InputReadTimeout)}); err != nil {
+			return err
+		}
 	}
 
 	// Handle target file
@@ -310,7 +320,10 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 			}
 		}
 		if input != nil {
-			i.scanInputFromReader(options.ExecutionId, input)
+			if err := i.scanInputFromReader(options.ExecutionId, input); err != nil {
+				_ = input.Close()
+				return err
+			}
 			_ = input.Close()
 		}
 	}
@@ -356,10 +369,16 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 }
 
 // scanInputFromReader scans a line of input from reader and passes it for storage
-func (i *ListInputProvider) scanInputFromReader(executionId string, reader io.Reader) {
+func (i *ListInputProvider) scanInputFromReader(executionId string, reader io.Reader) error {
 	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
 		item := scanner.Text()
+		if i.vhostInputMode {
+			if err := i.SetVHost(item); err != nil {
+				return err
+			}
+			continue
+		}
 		switch {
 		case iputil.IsCIDR(item):
 			ips := expand.CIDR(item)
@@ -371,6 +390,50 @@ func (i *ListInputProvider) scanInputFromReader(executionId string, reader io.Re
 			i.Set(executionId, item)
 		}
 	}
+	return scanner.Err()
+}
+
+// SetVHost stores a vhost/manual-IP input line.
+//
+// Expected format:
+//
+//	<target-url-or-hostname> <ip>
+//
+// The target is kept as the template input so Host/SNI/template variables still
+// use the FQDN, while CustomIP is passed to fastdialer for the connection.
+func (i *ListInputProvider) SetVHost(value string) error {
+	line := strings.TrimSpace(value)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return nil
+	}
+
+	fields := strings.Fields(line)
+	if len(fields) != 2 {
+		return errors.Errorf("invalid vhost input %q: expected '<target> <ip>'", value)
+	}
+
+	target, customIP := fields[0], fields[1]
+	parsedIP := net.ParseIP(customIP)
+	if parsedIP == nil {
+		return errors.Errorf("invalid vhost input %q: %q is not a valid IP address", value, customIP)
+	}
+
+	urlx, err := urlutil.Parse(target)
+	if err != nil || urlx == nil || urlx.Hostname() == "" {
+		if err != nil {
+			return errors.Wrapf(err, "invalid vhost input %q: could not parse target", value)
+		}
+		return errors.Errorf("invalid vhost input %q: target must contain a hostname", value)
+	}
+	if iputil.IsIP(urlx.Hostname()) {
+		return errors.Errorf("invalid vhost input %q: target must be a hostname/FQDN, not an IP address", value)
+	}
+
+	metaInput := contextargs.NewMetaInput()
+	metaInput.Input = target
+	metaInput.CustomIP = parsedIP.String()
+	i.setItem(metaInput)
+	return nil
 }
 
 // isExcluded checks if a URL is in the exclusion list
