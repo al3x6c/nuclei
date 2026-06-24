@@ -884,7 +884,7 @@ func (r *Runner) isInputNonHTTP() bool {
 }
 
 func (r *Runner) executeSmartWorkflowInput(executorOpts *protocols.ExecutorOptions, store *loader.Store, engine *core.Engine) (*atomic.Bool, error) {
-	r.progress.Init(r.inputProvider.Count(), 0, 0)
+	r.progress.Init(r.inputProvider.Count(), 0, 0, 0)
 
 	service, err := automaticscan.New(automaticscan.Options{
 		ExecuterOpts: executorOpts,

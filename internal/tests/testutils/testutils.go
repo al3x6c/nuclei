@@ -248,10 +248,17 @@ type MockProgressClient struct{}
 func (m *MockProgressClient) Stop() {}
 
 // Init inits the progress bar with initial details for scan.
-func (m *MockProgressClient) Init(hostCount int64, rulesCount int, requestCount int64) {}
+func (m *MockProgressClient) Init(hostCount int64, rulesCount int, requestCount int64, taskCount int64) {
+}
 
 // AddToTotal adds a value to the total request count.
 func (m *MockProgressClient) AddToTotal(delta int64) {}
+
+// AddTasks adds a value to the completed task count.
+func (m *MockProgressClient) AddTasks(delta int64) {}
+
+// IncrementTasks increments the completed task count by 1.
+func (m *MockProgressClient) IncrementTasks() {}
 
 // IncrementRequests increments the requests counter by 1.
 func (m *MockProgressClient) IncrementRequests() {}

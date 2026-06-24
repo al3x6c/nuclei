@@ -98,6 +98,9 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 			defer workersWg.Done()
 			for t := range tasks {
 				func() {
+					if e.executerOpts.Progress != nil {
+						defer e.executerOpts.Progress.IncrementTasks()
+					}
 					defer cleanupInFlight(t.index)
 					select {
 					case <-ctx.Done():
@@ -165,6 +168,9 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 			} else if e.executerOpts.Output != nil {
 				_ = e.executerOpts.Output.Write(skipEvent)
 			}
+			if e.executerOpts.Progress != nil {
+				e.executerOpts.Progress.IncrementTasks()
+			}
 			return true
 		}
 
@@ -192,7 +198,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 	wp := e.GetWorkPool()
 	defer wp.Wait()
 
-	for _, tpl := range alltemplates {
+	for i, tpl := range alltemplates {
 		select {
 		case <-ctx.Done():
 			return
@@ -218,6 +224,9 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 			} else if e.executerOpts.Output != nil {
 				_ = e.executerOpts.Output.Write(skipEvent)
 			}
+			if e.executerOpts.Progress != nil {
+				e.executerOpts.Progress.AddTasks(int64(len(alltemplates) - i))
+			}
 			break
 		}
 
@@ -233,6 +242,9 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 		sg.Add()
 		go func(template *templates.Template, value *contextargs.MetaInput, wg *syncutil.AdaptiveWaitGroup) {
 			defer wg.Done()
+			if e.executerOpts.Progress != nil {
+				defer e.executerOpts.Progress.IncrementTasks()
+			}
 
 			match, err := e.executeTemplateOnInput(ctx, template, value)
 			if err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/projectdiscovery/clistats"
@@ -18,9 +19,13 @@ type Progress interface {
 	// Stop stops the progress recorder.
 	Stop()
 	// Init inits the progress bar with initial details for scan
-	Init(hostCount int64, rulesCount int, requestCount int64)
+	Init(hostCount int64, rulesCount int, requestCount int64, taskCount int64)
 	// AddToTotal adds a value to the total request count
 	AddToTotal(delta int64)
+	// AddTasks adds a value to the completed task count.
+	AddTasks(delta int64)
+	// IncrementTasks increments the completed task count by 1.
+	IncrementTasks()
 	// IncrementRequests increments the requests counter by 1.
 	IncrementRequests()
 	// SetRequests sets the counter by incrementing it with a delta
@@ -43,6 +48,7 @@ type StatsTicker struct {
 	outputJSON   bool
 	stats        clistats.StatisticsClient
 	tickDuration time.Duration
+	requestTotal atomic.Uint64
 }
 
 // NewStatsTicker creates and returns a new progress tracking object.
@@ -77,14 +83,18 @@ func NewStatsTicker(duration int, active, outputJSON, cloud bool, port int) (Pro
 }
 
 // Init initializes the progress display mechanism by setting counters, etc.
-func (p *StatsTicker) Init(hostCount int64, rulesCount int, requestCount int64) {
+func (p *StatsTicker) Init(hostCount int64, rulesCount int, requestCount int64, taskCount int64) {
 	p.stats.AddStatic("templates", rulesCount)
 	p.stats.AddStatic("hosts", hostCount)
 	p.stats.AddStatic("startedAt", time.Now())
 	p.stats.AddCounter("requests", uint64(0))
 	p.stats.AddCounter("errors", uint64(0))
 	p.stats.AddCounter("matched", uint64(0))
-	p.stats.AddCounter("total", uint64(requestCount))
+	p.requestTotal.Store(uint64(requestCount))
+	p.stats.AddCounter("tasks", uint64(0))
+	p.stats.AddCounter("totalTasks", uint64(taskCount))
+	p.stats.AddDynamic("total", p.requestTotalCallback)
+	p.stats.AddDynamic("percent", percentCallback)
 
 	if p.active {
 		var printCallbackFunc clistats.DynamicCallback
@@ -110,7 +120,17 @@ func (p *StatsTicker) Init(hostCount int64, rulesCount int, requestCount int64) 
 
 // AddToTotal adds a value to the total request count
 func (p *StatsTicker) AddToTotal(delta int64) {
-	p.stats.IncrementCounter("total", int(delta))
+	p.requestTotal.Add(uint64(delta))
+}
+
+// AddTasks adds a value to the completed task count.
+func (p *StatsTicker) AddTasks(delta int64) {
+	p.stats.IncrementCounter("tasks", int(delta))
+}
+
+// IncrementTasks increments the completed task count by 1.
+func (p *StatsTicker) IncrementTasks() {
+	p.stats.IncrementCounter("tasks", 1)
 }
 
 // IncrementRequests increments the requests counter by 1.
@@ -163,14 +183,14 @@ func (p *StatsTicker) makePrintCallback() func(stats clistats.StatisticsClient) 
 		}
 
 		requests, okRequests := stats.GetCounter("requests")
-		total, okTotal := stats.GetCounter("total")
+		total := p.requestTotal.Load()
 
 		// If input is not given, total is 0 which cause percentage overflow
 		if total == 0 {
 			total = requests
 		}
 
-		if okRequests && okTotal && duration > 0 && !p.cloud {
+		if okRequests && duration > 0 && !p.cloud {
 			builder.WriteString(" | RPS: ")
 			builder.WriteString(clistats.String(uint64(float64(requests) / duration.Seconds())))
 		}
@@ -185,7 +205,21 @@ func (p *StatsTicker) makePrintCallback() func(stats clistats.StatisticsClient) 
 			builder.WriteString(clistats.String(errors))
 		}
 
-		if okRequests && okTotal {
+		tasks, okTasks := stats.GetCounter("tasks")
+		totalTasks, okTotalTasks := stats.GetCounter("totalTasks")
+		if okTasks && okTotalTasks && totalTasks > 0 {
+			builder.WriteString(" | Tasks: ")
+			builder.WriteString(clistats.String(tasks))
+			builder.WriteRune('/')
+			builder.WriteString(clistats.String(totalTasks))
+			builder.WriteRune(' ')
+			builder.WriteRune('(')
+			builder.WriteString(clistats.String(uint64(float64(tasks) / float64(totalTasks) * 100.0)))
+			builder.WriteRune('%')
+			builder.WriteRune(')')
+		}
+
+		if okRequests {
 			if p.cloud {
 				builder.WriteString(" | Task: ")
 			} else {
@@ -216,6 +250,19 @@ func printCallbackJSON(stats clistats.StatisticsClient) interface{} {
 	return builder.String()
 }
 
+func percentCallback(stats clistats.StatisticsClient) interface{} {
+	tasks, okTasks := stats.GetCounter("tasks")
+	totalTasks, okTotalTasks := stats.GetCounter("totalTasks")
+	if !okTasks || !okTotalTasks || totalTasks == 0 {
+		return clistats.String(uint64(0))
+	}
+	return clistats.String(uint64(float64(tasks) * float64(100) / float64(totalTasks)))
+}
+
+func (p *StatsTicker) requestTotalCallback(stats clistats.StatisticsClient) interface{} {
+	return clistats.String(p.requestTotal.Load())
+}
+
 func metricsMap(stats clistats.StatisticsClient) map[string]interface{} {
 	results := make(map[string]interface{})
 
@@ -239,16 +286,31 @@ func metricsMap(stats clistats.StatisticsClient) map[string]interface{} {
 	results["matched"] = clistats.String(matched)
 	requests, _ := stats.GetCounter("requests")
 	results["requests"] = clistats.String(requests)
-	total, _ := stats.GetCounter("total")
-	results["total"] = clistats.String(total)
+	total := uint64(0)
+	if totalCallback, ok := stats.GetDynamic("total"); ok {
+		totalValue := totalCallback(stats)
+		results["total"] = totalValue
+		if totalString, ok := totalValue.(string); ok {
+			_, _ = fmt.Sscan(totalString, &total)
+		}
+	} else {
+		results["total"] = clistats.String(total)
+	}
 	results["rps"] = clistats.String(uint64(float64(requests) / duration.Seconds()))
 	errors, _ := stats.GetCounter("errors")
 	results["errors"] = clistats.String(errors)
+	tasks, _ := stats.GetCounter("tasks")
+	results["tasks"] = clistats.String(tasks)
+	totalTasks, _ := stats.GetCounter("totalTasks")
+	results["totalTasks"] = clistats.String(totalTasks)
 
-	// nolint:gomnd // this is not a magic number
-	percentData := (float64(requests) * float64(100)) / float64(total)
-	percent := clistats.String(uint64(percentData))
-	results["percent"] = percent
+	if totalTasks > 0 {
+		results["percent"] = percentCallback(stats)
+	} else {
+		// nolint:gomnd // this is not a magic number
+		percentData := (float64(requests) * float64(100)) / float64(total)
+		results["percent"] = clistats.String(uint64(percentData))
+	}
 	return results
 }
 
